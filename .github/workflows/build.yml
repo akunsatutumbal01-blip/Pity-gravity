@@ -1,0 +1,90 @@
+name: Build pity APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract pity-android.zip
+        run: unzip -o pity-android.zip -x ".github/*"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Download Termux proot & libtalloc (arm64-v8a)
+        run: |
+          python3 - << 'EOF'
+          import urllib.request
+          import gzip
+          import subprocess
+          from pathlib import Path
+
+          REPO = "https://packages.termux.dev/apt/termux-main"
+          PACKAGES_URL = f"{REPO}/dists/stable/main/binary-aarch64/Packages.gz"
+          jni_dir = Path("app/src/main/jniLibs/arm64-v8a")
+          jni_dir.mkdir(parents=True, exist_ok=True)
+
+          req = urllib.request.Request(PACKAGES_URL, headers={"User-Agent": "Mozilla/5.0"})
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              raw = gzip.decompress(resp.read()).decode("utf-8", errors="replace")
+
+          def find_pkg(name):
+              for block in raw.split("\n\n"):
+                  lines = block.splitlines()
+                  if f"Package: {name}" in lines:
+                      for line in lines:
+                          if line.startswith("Filename: "):
+                              return line.split("Filename: ", 1)[1].strip()
+              return None
+
+          for pkg_name in ["proot", "libtalloc"]:
+              rel_path = find_pkg(pkg_name)
+              if not rel_path:
+                  raise RuntimeError(f"Package {pkg_name} not found")
+              deb_url = f"{REPO}/{rel_path}"
+              deb_file = f"/tmp/{pkg_name}.deb"
+              urllib.request.urlretrieve(deb_url, deb_file)
+              extract_dir = Path(f"/tmp/{pkg_name}_ext")
+              extract_dir.mkdir(parents=True, exist_ok=True)
+              subprocess.run(["dpkg-deb", "-x", deb_file, str(extract_dir)], check=True)
+
+          proot_matches = list(Path("/tmp/proot_ext").rglob("proot"))
+          (jni_dir / "libproot.so").write_bytes([m for m in proot_matches if m.is_file()][0].read_bytes())
+
+          for m in Path("/tmp/libtalloc_ext").rglob("libtalloc.so*"):
+              if m.is_file() and not m.is_symlink():
+                  (jni_dir / "libtalloc.so.2").write_bytes(m.read_bytes())
+                  break
+
+          loader_matches = list(Path("/tmp/proot_ext").rglob("loader"))
+          if loader_matches:
+              (jni_dir / "libproot-loader.so").write_bytes(loader_matches[0].read_bytes())
+          EOF
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: pity-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
