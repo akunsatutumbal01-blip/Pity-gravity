@@ -67,7 +67,7 @@ jobs:
 
           for m in Path("/tmp/libtalloc_ext").rglob("libtalloc.so*"):
               if m.is_file() and not m.is_symlink():
-                  (jni_dir / "libtalloc.so.2").write_bytes(m.read_bytes())
+                  (jni_dir / "libtalloc.so").write_bytes(m.read_bytes())
                   break
 
           loader_matches = list(Path("/tmp/proot_ext").rglob("loader"))
